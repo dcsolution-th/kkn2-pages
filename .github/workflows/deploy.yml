@@ -1,0 +1,49 @@
+name: Deploy
+
+# Does nothing until the repository variable DEPLOY_ENABLED is "true".
+on:
+  push:
+    branches: [main]
+    paths: ['pages/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pack
+        run: |
+          list="$(./check.sh)"
+          mapfile -t slugs <<<"$list"
+          tar czf "$RUNNER_TEMP/pages.tgz" -C pages "${slugs[@]}"
+      - name: Send to the host
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            "$DEPLOY_HOST" pages < "$RUNNER_TEMP/pages.tgz"
+      - name: Verify
+        run: |
+          for dir in pages/*/; do
+            url="https://bigdata.kkn2.go.th/p/$(basename "$dir")/"
+            curl -fsS "$url" | cmp - "${dir}index.html"
+            echo "ok $url"
+          done
